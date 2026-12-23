@@ -1,12 +1,13 @@
 """Shared title / location filters for both watchers.
 
-The target profile is a US- or Canada-based general software engineering internship:
-generic SWE, full-stack, frontend, backend, infrastructure/platform, and
-product *engineering*. Product management, data science/ML, hardware, QA,
-security, and non-engineering roles are out.
+The target profile is a US- or Canada-based internship in general software
+engineering (generic SWE, full-stack, frontend, backend, infrastructure,
+product *engineering*) or in machine learning / AI / data science. Product
+management, hardware, QA, security, and non-engineering roles are out.
+Alerts are ordered Toronto & Ontario, rest of Canada, then everything else.
 
 parse_boards.py uses only the location half (the Simplify board already
-scopes rows to its Software Engineering section); ats_watcher.py uses both
+scopes rows to its Software Engineering and AI/ML sections); ats_watcher.py uses both
 halves, since an ATS board is one undifferentiated list of every open req.
 """
 
@@ -42,9 +43,8 @@ EXCLUDE_RE = re.compile(
     re.I,
 )
 
-# AI/ML terms only disqualify when the title isn't clearly a software
-# engineering role — "Software Engineer Intern, AI Platform" is in profile,
-# "Machine Learning Intern" is not.
+# Used by swe_title() only: these titles are not general SWE roles. They are
+# accepted separately by ml_title().
 AI_EXCLUDE_RE = re.compile(
     r"machine learning|\bml\b|\bai\b|artificial intelligence|deep learning",
     re.I,
@@ -54,6 +54,28 @@ SWE_RE = re.compile(
     r"software (engineer|engineering|developer|development)|\bswe\b|"
     r"back[- ]?end|front[- ]?end|full[- ]?stack|product engineer|"
     r"infrastructure|\binfra\b|platform|dev[- ]?ops|site reliability|\bsre\b",
+    re.I,
+)
+
+# Unambiguous ML titles, and "AI" when paired with a technical word (so
+# "AI Engineer Intern" is in, "AI Policy Intern" is out).
+ML_RE = re.compile(
+    r"machine learning|\bml\b|\bmlops\b|deep learning|computer vision|"
+    r"\bnlp\b|natural language|\bllms?\b|reinforcement learning|"
+    r"data scien|applied scien",
+    re.I,
+)
+AI_RE = re.compile(r"\bai\b|artificial intelligence|\bgenai\b|\bai/ml\b", re.I)
+AI_TECH_RE = re.compile(
+    r"engineer|develop|research|scien|software|\bagents?\b|platform|"
+    r"infrastructure|robotics",
+    re.I,
+)
+ML_EXCLUDE_RE = re.compile(
+    r"product manag|program manag|project manag|technical program|"
+    r"marketing|sales|recruit|legal|policy|finance|accounting|supply chain|"
+    r"human resources|\bhr\b|designer\b|\bux\b|user experience|"
+    r"hardware|silicon|electrical|mechanical|advocate|evangelis",
     re.I,
 )
 
@@ -75,7 +97,7 @@ TARGET_LOCATION_RE = re.compile(
     r",\s?(AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|"
     r"MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|"
     r"TN|TX|UT|VT|VA|WA|WV|WI|WY)\b|"
-    r"canada|ontario|toronto|vancouver|montr[eé]al|quebec|calgary|ottawa|"
+    r"canada|ontario|toronto|mississauga|markham|kitchener|vancouver|montr[eé]al|quebec|calgary|ottawa|"
     r"waterloo|british columbia|alberta|manitoba|saskatchewan|"
     r"nova scotia|new brunswick|newfoundland|labrador|"
     r",\s?(ON|QC|BC|AB|MB|SK|NS|NB|NL|PE|YT)\b",
@@ -99,13 +121,77 @@ NON_TARGET_RE = re.compile(
     r"colombia|bogot|chile|santiago|nigeria|lagos|egypt|cairo|kenya|"
     r"nairobi|south africa|turkey|istanbul|ukraine|kyiv|serbia|belgrade|"
     r"bulgaria|sofia|croatia|zagreb|lithuania|vilnius|latvia|riga|"
-    r"armenia|yerevan|cyprus|malta|luxembourg|emea|apac|latam|",
+    r"armenia|yerevan|cyprus|malta|luxembourg|emea|apac|latam",
     re.I,
 )
 
 
+CANADA_RE = re.compile(
+    r"\bcanada\b|toronto|montr[eé]al|qu[eé]bec|calgary|edmonton|ottawa|"
+    r"mississauga|markham|kitchener|british columbia|alberta|manitoba|"
+    r"saskatchewan|nova scotia|new brunswick|newfoundland|"
+    r"ontario(?!,\s?(ca\b|california))|vancouver(?!,\s?wa\b)|"
+    r",\s?(ON|QC|BC|AB|MB|SK|NS|NB|NL|PE|YT)\b",
+    re.I,
+)
+ONTARIO_RE = re.compile(
+    r"toronto|ontario(?!,\s?(ca\b|california))|ottawa|mississauga|markham|"
+    r"kitchener|,\s?ON\b",
+    re.I,
+)
+
+REGIONS = ("Toronto & Ontario", "Rest of Canada", "US & other")
+
+# Stored in each seen file once that watcher has run with the ML/AI profile.
+PROFILE_MARKER = "meta:profile-ml-canada-first"
+
+
+def region(location: str) -> int:
+    """Index into REGIONS; lower is higher priority."""
+    location = location or ""
+    if ONTARIO_RE.search(location):
+        return 0
+    if CANADA_RE.search(location):
+        return 1
+    return 2
+
+
+def by_region(items: list) -> list:
+    """[(region name, items)] in priority order, skipping empty regions."""
+    groups = [[] for _ in REGIONS]
+    for it in items:
+        groups[region(it["location"])].append(it)
+    return [(name, g) for name, g in zip(REGIONS, groups) if g]
+
+
+def alert_on_switchover(general_swe: bool, location: str) -> bool:
+    """On the first run with the wider profile, every open ML/AI role looks
+    new. Email the Canadian ones and anything the old filters would have
+    emailed anyway; the caller records the rest silently."""
+    if region(location) < 2:
+        return True
+    return general_swe and (
+        not location or bool(TARGET_LOCATION_RE.search(location))
+    )
+
+
 def wanted_title(title: str) -> bool:
     """True for an in-profile internship title on a raw ATS board."""
+    return swe_title(title) or ml_title(title)
+
+
+def ml_title(title: str) -> bool:
+    """True for a machine learning / AI / data science internship title."""
+    if not INTERN_RE.search(title) or ML_EXCLUDE_RE.search(title):
+        return False
+    return bool(
+        ML_RE.search(title)
+        or (AI_RE.search(title) and AI_TECH_RE.search(title))
+    )
+
+
+def swe_title(title: str) -> bool:
+    """True for a general software engineering internship title."""
     if not (INTERN_RE.search(title) and ROLE_RE.search(title)):
         return False
     if EXCLUDE_RE.search(title):

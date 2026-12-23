@@ -28,7 +28,10 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from job_filters import is_us, wanted_title
+from job_filters import (
+    PROFILE_MARKER, alert_on_switchover, by_region, is_us, region, swe_title,
+    wanted_title,
+)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 COMPANIES_PATH = SCRIPT_DIR / "ats_companies.json"
@@ -280,13 +283,24 @@ def collect_matches() -> tuple:
                 if wanted_title(j["title"]) and is_us(j["location"]):
                     j["company"] = c["name"]
                     matches.append(j)
-    matches.sort(key=lambda j: (j["company"].lower(), j["title"].lower()))
+    matches.sort(key=lambda j: (
+        region(j["location"]), j["company"].lower(), j["title"].lower()
+    ))
     return matches, failed
 
 
 def render_html(items: list) -> str:
     rows = []
+    last_region = None
+    region_of = {id(it): name for name, group in by_region(items) for it in group}
     for it in items:
+        if region_of[id(it)] != last_region:
+            last_region = region_of[id(it)]
+            rows.append(
+                '<tr><td colspan="2" style="padding:18px 0 4px;font-size:15px;'
+                'font-weight:700;color:#111;">'
+                f'{html.escape(last_region)}</td></tr>'
+            )
         rows.append(
             '<tr>'
             '<td style="padding:10px 0;border-bottom:1px solid #eee;vertical-align:top;">'
@@ -312,9 +326,9 @@ def render_html(items: list) -> str:
         '<div style="max-width:640px;margin:0 auto;background:#fff;padding:24px;'
         'border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,0.08);">'
         f'<h1 style="font-size:18px;margin:0 0 4px;color:#111;">'
-        f'{len(items)} new SWE intern role{"s" if len(items) != 1 else ""}</h1>'
+        f'{len(items)} new software/AI intern role{"s" if len(items) != 1 else ""}</h1>'
         '<p style="font-size:12px;color:#888;margin:0 0 8px;">'
-        'US and Canadian software engineering internships — straight from company ATS '
+        'US and Canadian software and AI/ML internships — straight from company ATS '
         'boards (Greenhouse / Lever / Ashby), usually before LinkedIn.</p>'
         '<table cellpadding="0" cellspacing="0" border="0" '
         'style="width:100%;border-collapse:collapse;">'
@@ -330,11 +344,14 @@ def render_html(items: list) -> str:
 
 
 def render_plain(items: list) -> str:
-    lines = [f"{len(items)} new SWE intern role(s)", ""]
-    for it in items:
-        lines.append(f"  {it['company']} - {it['title']}")
-        lines.append(f"    Location: {it['location'] or '(not listed)'}")
-        lines.append(f"    Apply: {it['url']}")
+    lines = [f"{len(items)} new software/AI intern role(s)", ""]
+    for name, group in by_region(items):
+        lines.append(f"== {name} ==")
+        for it in group:
+            lines.append(f"  {it['company']} - {it['title']}")
+            lines.append(f"    Location: {it['location'] or '(not listed)'}")
+            lines.append(f"    Apply: {it['url']}")
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -345,7 +362,7 @@ def build_subject(items: list) -> str:
     preview = ", ".join(unique[:3])
     suffix = f" +{len(unique) - 3} more" if len(unique) > 3 else ""
     plural = "s" if len(items) != 1 else ""
-    return f"{len(items)} new SWE intern role{plural} (ATS): {preview}{suffix}"
+    return f"{len(items)} new software/AI intern role{plural} (ATS): {preview}{suffix}"
 
 
 def main():
@@ -374,10 +391,15 @@ def main():
             print("WARN: could not read Simplify seen state; "
                   "cross-source deduplication is unavailable", file=sys.stderr)
 
+    switchover = PROFILE_MARKER not in seen
     new, shown = [], set()
     for it in matches:
         did = display_id(it["company"], it)
         if it["id"] in seen or did in seen or did in simplify_seen:
+            continue
+        if switchover and not alert_on_switchover(
+            swe_title(it["title"]), it["location"]
+        ):
             continue
         dkey = did
         if dkey in shown:
@@ -388,6 +410,7 @@ def main():
     for it in matches:
         seen.add(it["id"])
         seen.add(display_id(it["company"], it))
+    seen.add(PROFILE_MARKER)
     SEEN_PATH.parent.mkdir(exist_ok=True)
     SEEN_PATH.write_text(
         json.dumps(sorted(seen), indent=0) + "\n", encoding="utf-8"

@@ -1,12 +1,22 @@
 [
   {
     "keywords": "software engineer intern OR software engineering intern OR SWE intern OR backend engineer intern OR frontend engineer intern OR full stack engineer intern OR product engineer intern",
-    "location": "United States",
+    "location": "Canada",
+    "max_pages": 2
+  },
+  {
+    "keywords": "machine learning intern OR AI engineer intern OR machine learning engineer intern OR data science intern OR deep learning intern",
+    "location": "Canada",
     "max_pages": 2
   },
   {
     "keywords": "software engineer intern OR software engineering intern OR SWE intern OR backend engineer intern OR frontend engineer intern OR full stack engineer intern OR product engineer intern",
-    "location": "Canada",
+    "location": "United States",
+    "max_pages": 2
+  },
+  {
+    "keywords": "machine learning intern OR AI engineer intern OR machine learning engineer intern OR data science intern OR deep learning intern",
+    "location": "United States",
     "max_pages": 2
   }
 ]

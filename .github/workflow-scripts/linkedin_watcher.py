@@ -16,7 +16,10 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from job_filters import is_us, wanted_title
+from job_filters import (
+    PROFILE_MARKER, alert_on_switchover, by_region, is_us, region, swe_title,
+    wanted_title,
+)
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 SEARCHES_PATH = SCRIPT_DIR / "linkedin_searches.json"
@@ -162,7 +165,7 @@ def collect_matches() -> list:
     if not successful_pages:
         raise RuntimeError("all configured LinkedIn searches failed")
     return sorted(matches.values(), key=lambda item: (
-        item["company"].lower(), item["title"].lower()
+        region(item["location"]), item["company"].lower(), item["title"].lower()
     ))
 
 
@@ -187,7 +190,16 @@ def load_seen(path: Path) -> set:
 
 def render_html(items: list) -> str:
     rows = []
+    last_region = None
+    region_of = {id(it): name for name, group in by_region(items) for it in group}
     for item in items:
+        if region_of[id(item)] != last_region:
+            last_region = region_of[id(item)]
+            rows.append(
+                "<tr><td colspan=\"2\" style=\"padding:18px 0 4px;font-size:15px;"
+                "font-weight:700;color:#111;\">"
+                f"{html.escape(last_region)}</td></tr>"
+            )
         rows.append(
             "<tr><td style=\"padding:10px 0;border-bottom:1px solid #eee;\">"
             f"<div style=\"font-weight:600;font-size:14px;color:#111;\">"
@@ -206,7 +218,7 @@ def render_html(items: list) -> str:
         "'Segoe UI',Roboto,sans-serif;background:#f7f7f7;margin:0;padding:20px;\">"
         '<div style="max-width:640px;margin:0 auto;background:#fff;padding:24px;'
         'border-radius:8px;"><h1 style="font-size:18px;margin:0 0 16px;">'
-        f"{len(items)} new SWE intern role{'s' if len(items) != 1 else ''} (LinkedIn)"
+        f"{len(items)} new software/AI intern role{'s' if len(items) != 1 else ''} (LinkedIn)"
         '</h1><table cellpadding="0" cellspacing="0" border="0" '
         'style="width:100%;border-collapse:collapse;">' + "".join(rows)
         + "</table></div></body></html>"
@@ -214,13 +226,16 @@ def render_html(items: list) -> str:
 
 
 def render_plain(items: list) -> str:
-    lines = [f"{len(items)} new SWE intern role(s) (LinkedIn)", ""]
-    for item in items:
-        lines += [
-            f"  {item['company']} - {item['title']}",
-            f"    Location: {item['location'] or '(not listed)'}",
-            f"    Apply: {item['url']}",
-        ]
+    lines = [f"{len(items)} new software/AI intern role(s) (LinkedIn)", ""]
+    for name, group in by_region(items):
+        lines.append(f"== {name} ==")
+        for item in group:
+            lines += [
+                f"  {item['company']} - {item['title']}",
+                f"    Location: {item['location'] or '(not listed)'}",
+                f"    Apply: {item['url']}",
+            ]
+        lines.append("")
     return "\n".join(lines)
 
 
@@ -229,16 +244,22 @@ def main():
     seen = load_seen(SEEN_PATH)
     cross_source_seen = load_seen(ATS_SEEN_PATH) | load_seen(SIMPLIFY_SEEN_PATH)
     first_run = not SEEN_PATH.exists()
+    switchover = PROFILE_MARKER not in seen
     new, shown = [], set()
     for item in matches:
         did = display_id(item)
         if item["id"] in seen or did in seen or did in cross_source_seen or did in shown:
+            continue
+        if switchover and not alert_on_switchover(
+            swe_title(item["title"]), item["location"]
+        ):
             continue
         shown.add(did)
         new.append(item)
     for item in matches:
         seen.add(item["id"])
         seen.add(display_id(item))
+    seen.add(PROFILE_MARKER)
     SEEN_PATH.parent.mkdir(exist_ok=True)
     SEEN_PATH.write_text(json.dumps(sorted(seen), indent=0) + "\n", encoding="utf-8")
     if first_run:
@@ -248,7 +269,7 @@ def main():
     print(f"New: {len(new)} first_run={'yes' if first_run else 'no'}")
     subject = (
         "No new LinkedIn intern roles"
-        if not new else f"{len(new)} new SWE intern role"
+        if not new else f"{len(new)} new software/AI intern role"
         f"{'s' if len(new) != 1 else ''} (LinkedIn)"
     )
     html_body, plain_body = render_html(new), render_plain(new)

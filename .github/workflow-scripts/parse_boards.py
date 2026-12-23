@@ -6,7 +6,9 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from job_filters import is_us
+from job_filters import (
+    PROFILE_MARKER, alert_on_switchover, by_region, is_us, ml_title, region,
+)
 
 TR_RE = re.compile(r"<tr>(.*?)</tr>", re.DOTALL)
 TD_RE = re.compile(r"<td[^>]*>(.*?)</td>", re.DOTALL)
@@ -24,14 +26,29 @@ WHITESPACE_RE = re.compile(r"\s+")
 SEEN_PATH = "snapshots/seen.json"
 
 # Both boards group listings under "## <emoji> <Category> Internship Roles"
-# headers. Only the Software Engineering section should produce alerts —
-# Product Management, Data Science/AI/ML, Quant, and Hardware rows are
-# skipped. Within that section, rows are further limited to US locations
-# by job_filters.is_us() (US and Canada).
+# headers. The Software Engineering and Data Science/AI/ML sections produce
+# alerts — Product Management, Quant, and Hardware rows are skipped. Within
+# those sections, rows are further limited to US and Canadian locations
+# by job_filters.is_us().
 SWE_SECTION_RE = re.compile(
     r"^##[^\n]*Software Engineering Internship Roles(.*?)(?=^## |\Z)",
     re.DOTALL | re.MULTILINE,
 )
+
+
+ML_SECTION_RE = re.compile(
+    r"^##[^\n]*Machine Learning Internship Roles(.*?)(?=^## |\Z)",
+    re.DOTALL | re.MULTILINE,
+)
+
+
+def ml_section(text: str) -> str:
+    m = ML_SECTION_RE.search(text)
+    if m:
+        return m.group(1)
+    print("WARNING: AI/ML section header not found; skipping it",
+          file=sys.stderr)
+    return ""
 
 
 def swe_section(text: str) -> str:
@@ -74,7 +91,13 @@ def parse_rows(path: str) -> dict:
     """
     if not os.path.exists(path):
         return {}
-    text = swe_section(Path(path).read_text(encoding="utf-8", errors="replace"))
+    text = Path(path).read_text(encoding="utf-8", errors="replace")
+    rows = parse_section(ml_section(text), general_swe=False)
+    rows.update(parse_section(swe_section(text), general_swe=True))
+    return rows
+
+
+def parse_section(text: str, general_swe: bool) -> dict:
     rows = {}
     last_company = None
     for block in TR_RE.findall(text):
@@ -106,6 +129,7 @@ def parse_rows(path: str) -> dict:
             "role": role,
             "location": location,
             "apply_url": apply_url,
+            "general_swe": general_swe,
         }
     return rows
 
@@ -170,14 +194,20 @@ def dedupe_for_display(new_main: list, new_off: list) -> tuple:
     return out_main, out_off
 
 
+def merged(new_main: list, new_off: list) -> list:
+    """Both boards in one list, off-season rows labelled: best region first,
+    then clear software/ML titles ahead of the AI/ML section's analyst roles."""
+    items = list(new_main) + [
+        {**it, "note": "Off-season · "} for it in new_off
+    ]
+    return sorted(items, key=lambda it: (
+        region(it["location"]),
+        not (it["general_swe"] or ml_title(it["role"])),
+    ))
+
+
 def render_html(new_main: list, new_off: list) -> str:
     def section(title: str, items: list) -> str:
-        if not items:
-            return (
-                f'<h2 style="font-size:15px;color:#666;margin:20px 0 6px;">'
-                f'{html.escape(title)}</h2>'
-                f'<p style="color:#999;font-size:13px;margin:0 0 12px;">No new roles.</p>'
-            )
         parts = [
             f'<h2 style="font-size:15px;color:#111;margin:20px 0 8px;'
             f'border-bottom:1px solid #ddd;padding-bottom:4px;">'
@@ -202,7 +232,7 @@ def render_html(new_main: list, new_off: list) -> str:
                 f'<div style="font-size:14px;color:#333;margin-top:2px;">'
                 f'{html.escape(it["role"])}</div>'
                 f'<div style="font-size:12px;color:#666;margin-top:2px;">'
-                f'{html.escape(it["location"])}</div>'
+                f'{it.get("note", "")}{html.escape(it["location"])}</div>'
                 '</td>'
                 '<td style="padding:10px 0;border-bottom:1px solid #eee;'
                 'vertical-align:middle;text-align:right;white-space:nowrap;">'
@@ -222,9 +252,8 @@ def render_html(new_main: list, new_off: list) -> str:
         f'<h1 style="font-size:18px;margin:0 0 4px;color:#111;">'
         f'{total} new internship listing{"s" if total != 1 else ""}</h1>'
         '<p style="font-size:12px;color:#888;margin:0 0 8px;">'
-        'US and Canadian software engineering roles on the SimplifyJobs boards.</p>'
-        f'{section("Main Board (Summer 2026)", new_main)}'
-        f'{section("Off-Season Board", new_off)}'
+        'US and Canadian software and AI/ML roles on the SimplifyJobs boards.</p>'
+        + "".join(section(n, g) for n, g in by_region(merged(new_main, new_off))) +
         '<hr style="border:0;border-top:1px solid #eee;margin:20px 0 8px;">'
         '<p style="color:#aaa;font-size:11px;margin:0;">'
         'Sent by internship-watcher · '
@@ -237,13 +266,11 @@ def render_html(new_main: list, new_off: list) -> str:
 def render_plain(new_main: list, new_off: list) -> str:
     total = len(new_main) + len(new_off)
     lines = [f"{total} new internship listing(s)", ""]
-    for title, items in [("MAIN BOARD (Summer 2026)", new_main), ("OFF-SEASON BOARD", new_off)]:
+    for title, items in by_region(merged(new_main, new_off)):
         lines.append(f"== {title}: {len(items)} new ==")
-        if not items:
-            lines.append("  (none)")
         for it in items:
             lines.append(f"  {it['company']} - {it['role']}")
-            lines.append(f"    Location: {it['location']}")
+            lines.append(f"    Location: {it.get('note', '')}{it['location']}")
             lines.append(f"    Apply: {it['apply_url'] or '(no direct link)'}")
         lines.append("")
     return "\n".join(lines)
@@ -253,7 +280,7 @@ def build_subject(new_main: list, new_off: list) -> str:
     total = len(new_main) + len(new_off)
     if total == 0:
         return "No new internship listings"
-    companies = [it["company"] for it in new_main + new_off]
+    companies = [it["company"] for it in merged(new_main, new_off)]
     unique = list(dict.fromkeys(companies))
     preview = ", ".join(unique[:3])
     suffix = f" +{len(unique) - 3} more" if len(unique) > 3 else ""
@@ -268,8 +295,14 @@ def main():
     seen, had_seen_file = load_seen()
     first_run = not had_seen_file and not seen
 
+    switchover = PROFILE_MARKER not in seen
+
     def is_new(rid, row):
-        return rid not in seen and display_id(row) not in seen
+        if rid in seen or display_id(row) in seen:
+            return False
+        return not switchover or alert_on_switchover(
+            row["general_swe"], row["location"]
+        )
 
     new_main = [row for rid, row in curr_main.items() if is_new(rid, row)]
     new_off = [
@@ -286,6 +319,7 @@ def main():
     for rows in (curr_main, curr_off):
         for item in set(rows) | {display_id(row) for row in rows.values()}:
             seen.setdefault(item, today)
+    seen.setdefault(PROFILE_MARKER, today)
     save_seen(seen)
 
     total = len(new_main) + len(new_off)
