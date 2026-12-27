@@ -28,15 +28,20 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+import github_lists
 from job_filters import (
-    PROFILE_MARKER, alert_on_switchover, by_region, is_us, region, swe_title,
-    wanted_title,
+    NON_TARGET_RE, PROFILE_MARKER, TARGET_LOCATION_RE, alert_on_switchover,
+    by_region, is_us, region, swe_title, wanted_title,
 )
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 COMPANIES_PATH = SCRIPT_DIR / "ats_companies.json"
 SEEN_PATH = Path("snapshots/ats-seen.json")
 SIMPLIFY_SEEN_PATH = Path("snapshots/seen.json")
+LINKEDIN_SEEN_PATH = Path("snapshots/linkedin-seen.json")
+# The email body travels in one environment variable, which Linux caps at
+# 128 KB. Extra roles stay unseen and go out on the next run.
+MAX_PER_EMAIL = 60
 
 WHITESPACE_RE = re.compile(r"\s+")
 
@@ -89,7 +94,7 @@ def _workday_jobs(company: dict) -> list:
     endpoint = f"{base.rstrip('/')}/wday/cxs/{tenant}/{site}/jobs"
     jobs = []
     seen = set()
-    for search_text in ("intern", "co-op"):
+    for search_text in company.get("searches", ("intern", "co-op")):
         offset = 0
         while True:
             data = fetch_json_request(
@@ -112,6 +117,14 @@ def _workday_jobs(company: dict) -> list:
                 locations = job.get("locationsText") or job.get("location") or ""
                 if isinstance(locations, list):
                     locations = " / ".join(str(value) for value in locations)
+                # "3 Locations" (or nothing) hides where the job is; the first
+                # city is still in the path: /job/TORONTO-Ontario-Canada/...
+                parts = path.strip("/").split("/")
+                if len(parts) >= 3 and parts[0] == "job" and (
+                    not locations or re.fullmatch(r"\d+ Locations", locations)
+                ):
+                    city = parts[1].replace("-", " ")
+                    locations = f"{city} ({locations})" if locations else city
                 jobs.append(
                     {
                         "id": job_id,
@@ -280,7 +293,16 @@ def collect_matches() -> tuple:
                 print(f"WARN: {c['ats']}:{board_ref} failed: {e}", file=sys.stderr)
                 continue
             for j in jobs:
-                if wanted_title(j["title"]) and is_us(j["location"]):
+                # Boards that list only student jobs often leave "intern" out
+                # of the title ("Software Developer, 4 Months").
+                title = j["title"] + (" intern" if c.get("student_board") else "")
+                if c.get("country") and not (
+                    TARGET_LOCATION_RE.search(j["location"])
+                    or NON_TARGET_RE.search(j["location"])
+                ):
+                    # Street or office names only: fall back to the home country.
+                    j["location"] = f"{j['location']}, {c['country']}".lstrip(", ")
+                if wanted_title(title) and is_us(j["location"]):
                     j["company"] = c["name"]
                     matches.append(j)
     matches.sort(key=lambda j: (
@@ -329,7 +351,7 @@ def render_html(items: list) -> str:
         f'{len(items)} new software/AI intern role{"s" if len(items) != 1 else ""}</h1>'
         '<p style="font-size:12px;color:#888;margin:0 0 8px;">'
         'US and Canadian software and AI/ML internships — straight from company ATS '
-        'boards (Greenhouse / Lever / Ashby), usually before LinkedIn.</p>'
+        'boards and other GitHub internship lists.</p>'
         '<table cellpadding="0" cellspacing="0" border="0" '
         'style="width:100%;border-collapse:collapse;">'
         + "\n".join(rows) +
@@ -391,6 +413,24 @@ def main():
             print("WARN: could not read Simplify seen state; "
                   "cross-source deduplication is unavailable", file=sys.stderr)
 
+    # Roles listed in other people's GitHub repos, minus anything any watcher
+    # already knows about under slightly different wording.
+    linkedin_seen = set()
+    if LINKEDIN_SEEN_PATH.exists():
+        try:
+            linkedin_seen = set(json.loads(LINKEDIN_SEEN_PATH.read_text(encoding="utf-8")))
+        except (ValueError, OSError):
+            pass
+    known = github_lists.known_keys(
+        seen | simplify_seen | linkedin_seen
+        | {display_id(it["company"], it) for it in matches}
+    )
+    matches += [
+        it for it in github_lists.collect()
+        if it["fuzzy"] not in known and it["id"] not in seen
+    ]
+    matches.sort(key=lambda it: region(it["location"]))
+
     switchover = PROFILE_MARKER not in seen
     new, shown = [], set()
     for it in matches:
@@ -407,7 +447,14 @@ def main():
         shown.add(dkey)
         new.append(it)
 
+    deferred = {id(it) for it in new[MAX_PER_EMAIL:]} if not first_run else set()
+    new = new[:MAX_PER_EMAIL] if not first_run else new
+    if deferred:
+        print(f"Holding {len(deferred)} more roles for the next run")
+
     for it in matches:
+        if id(it) in deferred:
+            continue
         seen.add(it["id"])
         seen.add(display_id(it["company"], it))
     seen.add(PROFILE_MARKER)

@@ -13,7 +13,7 @@ halves, since an ATS board is one undifferentiated list of every open req.
 
 import re
 
-INTERN_RE = re.compile(r"\bintern(ship)?s?\b|\bco[- ]?op\b", re.I)
+INTERN_RE = re.compile(r"\bintern(ship)?s?\b|\bco[- ]?op\b|\bstudent\b", re.I)
 
 # Titles that count as in-profile. Generic "Software Engineer Intern" is the
 # common case — big companies rarely label the specialization — and EXCLUDE_RE
@@ -97,7 +97,8 @@ TARGET_LOCATION_RE = re.compile(
     r",\s?(AL|AK|AZ|AR|CA|CO|CT|DE|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|"
     r"MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|"
     r"TN|TX|UT|VT|VA|WA|WV|WI|WY)\b|"
-    r"canada|ontario|toronto|mississauga|markham|kitchener|vancouver|montr[eé]al|quebec|calgary|ottawa|"
+    r"canada|ontario|toronto|mississauga|markham|kitchener|kanata|burnaby|"
+    r"winnipeg|halifax|vancouver|montr[eé]al|quebec|calgary|ottawa|"
     r"waterloo|british columbia|alberta|manitoba|saskatchewan|"
     r"nova scotia|new brunswick|newfoundland|labrador|"
     r",\s?(ON|QC|BC|AB|MB|SK|NS|NB|NL|PE|YT)\b",
@@ -128,7 +129,8 @@ NON_TARGET_RE = re.compile(
 
 CANADA_RE = re.compile(
     r"\bcanada\b|toronto|montr[eé]al|qu[eé]bec|calgary|edmonton|ottawa|"
-    r"mississauga|markham|kitchener|british columbia|alberta|manitoba|"
+    r"mississauga|markham|kitchener|kanata|burnaby|winnipeg|halifax|"
+    r"waterloo(?!,\s?(ia\b|iowa|belgium))|british columbia|alberta|manitoba|"
     r"saskatchewan|nova scotia|new brunswick|newfoundland|"
     r"ontario(?!,\s?(ca\b|california))|vancouver(?!,\s?wa\b)|"
     r",\s?(ON|QC|BC|AB|MB|SK|NS|NB|NL|PE|YT)\b",
@@ -136,7 +138,9 @@ CANADA_RE = re.compile(
 )
 ONTARIO_RE = re.compile(
     r"toronto|ontario(?!,\s?(ca\b|california))|ottawa|mississauga|markham|"
-    r"kitchener|,\s?ON\b",
+    r"kitchener|kanata|waterloo(?!,\s?(ia\b|iowa|belgium))|,\s?ON\b|"
+    r"(north york|scarborough|brampton|vaughan|oakville|burlington|hamilton|"
+    r"guelph|nepean|london), canada",
     re.I,
 )
 

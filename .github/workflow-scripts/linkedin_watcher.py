@@ -125,9 +125,10 @@ def collect_matches() -> list:
     successful_pages = 0
     for search in searches:
         max_pages = int(search.get("max_pages", 1))
+        start = 0
         for page in range(max_pages):
             try:
-                cards = fetch_page(search, page * 25)
+                cards = fetch_page(search, start)
             except urllib.error.HTTPError as error:
                 print(
                     f"WARN: LinkedIn search for {search['location']!r} "
@@ -147,6 +148,8 @@ def collect_matches() -> list:
             successful_pages += 1
             if not cards:
                 break
+            # Advance by what was returned; page size is LinkedIn's choice.
+            start += len(cards)
             for card in cards:
                 title = html.unescape(card["title"])
                 location = html.unescape(card.get("location", ""))
