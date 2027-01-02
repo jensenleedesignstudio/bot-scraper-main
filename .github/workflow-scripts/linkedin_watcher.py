@@ -27,6 +27,15 @@ SEEN_PATH = Path("snapshots/linkedin-seen.json")
 ATS_SEEN_PATH = Path("snapshots/ats-seen.json")
 SIMPLIFY_SEEN_PATH = Path("snapshots/seen.json")
 WHITESPACE_RE = re.compile(r"\s+")
+FAILURE_PREFIX = "meta:linkedin-failures:"
+# LinkedIn briefly blocks shared runners now and then. Only fail the workflow
+# (which sends an email) after this many blocked runs in a row, about 3 hours
+# at one run every 15 minutes, then again once per that many runs.
+FAILURES_BEFORE_ALERT = 12
+
+
+class AllSearchesFailed(RuntimeError):
+    pass
 
 
 class _JobCardParser(HTMLParser):
@@ -166,7 +175,7 @@ def collect_matches() -> list:
                     "url": url,
                 }
     if not successful_pages:
-        raise RuntimeError("all configured LinkedIn searches failed")
+        raise AllSearchesFailed("all configured LinkedIn searches failed")
     return sorted(matches.values(), key=lambda item: (
         region(item["location"]), item["company"].lower(), item["title"].lower()
     ))
@@ -243,8 +252,27 @@ def render_plain(items: list) -> str:
 
 
 def main():
-    matches = collect_matches()
     seen = load_seen(SEEN_PATH)
+    streak = max(
+        [int(i[len(FAILURE_PREFIX):]) for i in seen if i.startswith(FAILURE_PREFIX)],
+        default=0,
+    )
+    try:
+        matches = collect_matches()
+    except AllSearchesFailed:
+        streak += 1
+        if SEEN_PATH.exists():
+            kept = {i for i in seen if not i.startswith(FAILURE_PREFIX)}
+            SEEN_PATH.write_text(
+                json.dumps(sorted(kept | {f"{FAILURE_PREFIX}{streak}"}), indent=0) + "\n",
+                encoding="utf-8",
+            )
+        if streak % FAILURES_BEFORE_ALERT == 0:
+            raise
+        print(f"WARN: LinkedIn blocked every search ({streak} in a row); "
+              "skipping it this run", file=sys.stderr)
+        return
+    seen = {i for i in seen if not i.startswith(FAILURE_PREFIX)}
     cross_source_seen = load_seen(ATS_SEEN_PATH) | load_seen(SIMPLIFY_SEEN_PATH)
     first_run = not SEEN_PATH.exists()
     switchover = PROFILE_MARKER not in seen
